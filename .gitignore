@@ -1,0 +1,20 @@
+# Secrets / certs
+.env
+*.env
+*.pem
+key.pem
+cert.pem
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+
+# Local config
+.claude/
+
+# OS
+.DS_Store
+Thumbs.db

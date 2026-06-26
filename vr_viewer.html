@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>ADAS VR Viewer</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { background: #000; color: #fff; font-family: monospace; overflow: hidden; }
+
+  #setup {
+    display: flex; flex-direction: column; align-items: center;
+    justify-content: center; height: 100vh; gap: 16px;
+  }
+  #setup input {
+    font-size: 1.2rem; padding: 10px 16px; border-radius: 8px;
+    border: 2px solid #0ff; background: #111; color: #fff;
+    text-align: center; width: 220px;
+  }
+  #setup button {
+    font-size: 1.1rem; padding: 12px 32px; border-radius: 8px;
+    background: #0ff; color: #000; border: none; cursor: pointer; font-weight: bold;
+  }
+
+  #vr { display: none; width: 100vw; height: 100vh; position: relative; }
+
+  /* Left eye */
+  #left, #right {
+    position: absolute; top: 0; width: 50%; height: 100%;
+    overflow: hidden; background: #000;
+  }
+  #left  { left: 0; }
+  #right { left: 50%; }
+
+  #left  img, #right img {
+    width: 100%; height: 100%; object-fit: cover;
+  }
+
+  /* Centre divider line */
+  #divider {
+    position: absolute; left: 50%; top: 0;
+    width: 3px; height: 100%; background: #222;
+    transform: translateX(-50%); z-index: 10;
+  }
+
+  /* Crosshair on each eye */
+  .crosshair {
+    position: absolute; top: 50%; left: 50%;
+    transform: translate(-50%, -50%);
+    width: 28px; height: 28px; z-index: 20; pointer-events: none;
+  }
+  .crosshair::before, .crosshair::after {
+    content: ""; position: absolute; background: rgba(0,255,200,0.85);
+  }
+  .crosshair::before { width: 2px; height: 100%; left: 50%; transform: translateX(-50%); }
+  .crosshair::after  { height: 2px; width: 100%; top: 50%;  transform: translateY(-50%); }
+
+  /* Status overlay */
+  #status {
+    position: absolute; top: 10px; left: 10px;
+    font-size: 0.75rem; color: #0ff; z-index: 30;
+    background: rgba(0,0,0,0.5); padding: 4px 8px; border-radius: 4px;
+  }
+
+  #err {
+    position: absolute; bottom: 20px; left: 50%;
+    transform: translateX(-50%); color: #f55;
+    font-size: 0.8rem; z-index: 30; text-align: center;
+  }
+</style>
+</head>
+<body>
+
+<!-- Setup screen -->
+<div id="setup">
+  <div style="font-size:1.4rem; color:#0ff;">🎮 ADAS VR Viewer</div>
+  <input id="ipInput" type="text" placeholder="Pi IP  e.g. 192.168.1.105"
+         value="" autocomplete="off" autocorrect="off" spellcheck="false">
+  <button id="enterBtn">ENTER VR</button>
+  <div style="font-size:0.75rem; color:#888; text-align:center; max-width:280px">
+    Make sure phone and Pi are on the same Wi-Fi.<br>
+    Accept the cert warning when prompted.
+  </div>
+</div>
+
+<!-- VR screen -->
+<div id="vr">
+  <div id="left">
+    <img id="feedL" src="" alt="">
+    <div class="crosshair"></div>
+  </div>
+  <div id="divider"></div>
+  <div id="right">
+    <img id="feedR" src="" alt="">
+    <div class="crosshair"></div>
+  </div>
+  <div id="status">Connecting…</div>
+  <div id="err"></div>
+</div>
+
+<script>
+let ws = null;
+let piIP = "";
+
+document.getElementById("enterBtn").addEventListener("click", startVR);
+document.getElementById("ipInput").addEventListener("keydown", e => {
+  if (e.key === "Enter") startVR();
+});
+
+function startVR() {
+  piIP = document.getElementById("ipInput").value.trim();
+  if (!piIP) { alert("Enter the Pi IP address first."); return; }
+
+  document.getElementById("setup").style.display = "none";
+  document.getElementById("vr").style.display    = "block";
+
+  const src = `http://${piIP}:8080/stream`;
+  document.getElementById("feedL").src = src;
+  document.getElementById("feedR").src = src;
+
+  connectWS();
+  requestGyro();
+}
+
+// ---- WebSocket ----
+function connectWS() {
+  try {
+    ws = new WebSocket(`ws://${piIP}:8765`);
+    ws.onopen  = () => setStatus("WS connected");
+    ws.onclose = () => { setStatus("WS disconnected — retry in 3 s"); setTimeout(connectWS, 3000); };
+    ws.onerror = () => showErr("WebSocket error");
+  } catch(e) { showErr(e.message); }
+}
+
+function sendGyro(yaw, pitch) {
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify({ yaw, pitch }));
+  }
+}
+
+// ---- Gyro ----
+let baseYaw = null, basePitch = null;
+
+function requestGyro() {
+  if (typeof DeviceOrientationEvent !== "undefined" &&
+      typeof DeviceOrientationEvent.requestPermission === "function") {
+    // iOS 13+
+    DeviceOrientationEvent.requestPermission()
+      .then(state => {
+        if (state === "granted") listenGyro();
+        else showErr("Gyro permission denied");
+      })
+      .catch(showErr);
+  } else {
+    listenGyro();
+  }
+}
+
+function listenGyro() {
+  window.addEventListener("deviceorientation", e => {
+    // alpha = compass heading, beta = front-back tilt, gamma = left-right tilt
+    const rawYaw   = e.alpha ?? 0;
+    const rawPitch = e.beta  ?? 0;
+
+    if (baseYaw   === null) baseYaw   = rawYaw;
+    if (basePitch === null) basePitch = rawPitch;
+
+    const yaw   = ((rawYaw   - baseYaw   + 540) % 360) - 180;
+    const pitch =  (rawPitch - basePitch);
+
+    sendGyro(yaw, pitch);
+    setStatus(`Head  Y:${yaw.toFixed(1)}°  P:${pitch.toFixed(1)}°`);
+  }, true);
+}
+
+function setStatus(msg) { document.getElementById("status").textContent = msg; }
+function showErr(msg)   { document.getElementById("err").textContent    = msg; }
+</script>
+</body>
+</html>
